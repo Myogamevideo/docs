@@ -1,0 +1,229 @@
+---
+title: Connect a BI tool
+sidebar_position: 6
+---
+
+# Connect a business intelligence tool
+
+A business intelligence (BI) tool such as Metabase, Superset or Looker Studio can chart the figures of a shop, such as revenue by month, best sellers and best customers, without any code on the Thelia side. This page shows how to give the tool a safe access to the data, the reference queries that give the same figures as the back office, the traps of the data model, and the API as the alternative to a database access.
+
+The reference figures below come from the demo shop (`--with-demo`), on a copy of its database. The dates of the demo orders are relative to the day the demo was imported, so the monthly figures depend on that day; the totals do not.
+
+## Choose how to read the data
+
+| | Database access (read-only account) | API |
+|---|---|---|
+| Fits | A BI tool that speaks SQL, a shop with a lot of orders | A tool that reads JSON, a hosted shop with no database access |
+| Figures | Your own queries, as many as you want | What the resources return, page by page |
+| Taxes, discounts and rounding | You compute them: see [the traps](#the-traps-of-the-data-model) | Already applied by the resources |
+| Access control | The grants you give the account | The permissions of the administrator, see [Authentication](../api/authentication.md) |
+
+The rest of the page covers the database access first, then [the API](#through-the-api).
+
+## Prepare the access
+
+Never connect a BI tool with the account of the shop: it can write, and it sees every table. Create an account that can read the tables the queries need, and nothing else. On a production shop, point the tool at a replica or a copy of the database rather than at the live one, so that a heavy query does not slow the shop down.
+
+```sql
+CREATE USER 'bi_reader'@'%' IDENTIFIED BY '<a long random password>';
+
+GRANT SELECT ON shop.`order`            TO 'bi_reader'@'%';
+GRANT SELECT ON shop.order_product      TO 'bi_reader'@'%';
+GRANT SELECT ON shop.order_product_tax  TO 'bi_reader'@'%';
+GRANT SELECT ON shop.order_status       TO 'bi_reader'@'%';
+GRANT SELECT ON shop.order_status_i18n  TO 'bi_reader'@'%';
+GRANT SELECT ON shop.product            TO 'bi_reader'@'%';
+GRANT SELECT ON shop.product_i18n       TO 'bi_reader'@'%';
+GRANT SELECT ON shop.product_category   TO 'bi_reader'@'%';
+GRANT SELECT ON shop.category           TO 'bi_reader'@'%';
+GRANT SELECT ON shop.category_i18n      TO 'bi_reader'@'%';
+```
+
+Replace `shop` with the name of the database and `'%'` with the host the BI tool connects from. Then check that the account is read-only:
+
+```shell
+mysql -u bi_reader -p shop -e "UPDATE \`order\` SET postage = 0 WHERE id = 0"
+# ERROR 1142 (42000): UPDATE command denied to user 'bi_reader'@'…' for table 'order'
+```
+
+The same attempt with `INSERT` and `DELETE` is refused with the same error, a `SELECT` on `customer` is refused, and so is any other database.
+
+Run this check from the machine the BI tool connects from. On the database server itself, an anonymous account (`''@'localhost'`, present on some installs) takes precedence over `'bi_reader'@'%'` and the login fails with `ERROR 1045 (28000): Access denied`, which looks like a wrong password but is not.
+
+### Tables to read, and tables to leave alone
+
+:::note To be confirmed by the Thelia team
+This list is a proposal, built from the ten tables the queries below read. It is not an official list.
+:::
+
+| Safe to grant | Why |
+|---|---|
+| `order`, `order_product`, `order_product_tax`, `order_status`, `order_status_i18n` | What was sold, when, at which price and tax |
+| `product`, `product_i18n`, `product_category`, `category`, `category_i18n` | What the lines refer to |
+
+| Leave alone | Why |
+|---|---|
+| `customer`, `address`, `order_address`, `admin_log` | Personal data: names, addresses, e-mail, what administrators did. The queries below group by `customer_id` and never need the rest. |
+| `cart`, `cart_item`, the cache and session tables | Technical and large; a BI tool scanning them loads the shop for nothing |
+
+If a report needs the name of a customer, grant the single columns it needs (`GRANT SELECT (id, firstname, lastname) ON shop.customer …`) after checking what your privacy rules allow.
+
+## Reference queries
+
+All the queries count the **orders that earned revenue**: those whose status is `paid`, `processing` or `sent`, as the sales report does with its paid-orders switch. They compute the amount of an order with the same expression as the back office (`OrderFilters::totalAmountSqlExpression()`), so the revenue is the one of the dashboard: lines with their taxes, minus the discount, plus the shipping costs.
+
+Expected results on the demo shop: **53 orders** and **113 976,00** of revenue, an average basket of **2 150,49**.
+
+### Revenue by month
+
+```sql
+SELECT DATE_FORMAT(sub.created_at, '%Y-%m') AS month,
+       COUNT(*)                             AS orders,
+       SUM(sub.computed)                    AS revenue
+FROM (
+  SELECT o.id, o.created_at,
+    GREATEST(COALESCE((
+      SELECT SUM(ROUND(op.quantity, 3) * (
+        ROUND(IF(op.was_in_promo = 1, op.promo_price, op.price), 2) + (
+          SELECT COALESCE(SUM(ROUND(IF(op.was_in_promo = 1, opt.promo_amount, opt.amount), 2)), 0)
+          FROM order_product_tax opt WHERE opt.order_product_id = op.id)))
+      FROM order_product op WHERE op.order_id = o.id), 0) - o.discount, 0) + o.postage AS computed
+  FROM `order` o
+  JOIN order_status os ON os.id = o.status_id
+  WHERE CASE WHEN os.protected_status = 1 THEN os.code
+             ELSE COALESCE(NULLIF(os.equivalent_code, ''), os.code) END
+        IN ('paid', 'processing', 'sent')
+) sub
+GROUP BY month
+ORDER BY month;
+```
+
+On the demo shop, the query returns 12 months, the first one at 235,20, and the twelve amounts add up to 113 976,00. This is the figure to compare with the dashboard of the back office over the same period. The split between the months is not the same on every install: two fresh installs gave a best month of 23 989,20 and of 24 116,40, with the same total. Compare the total, not a month.
+
+Add `AND o.created_at >= '2026-01-01' AND o.created_at < '2027-01-01'` to the inner `WHERE` to limit the period. There is no index on `order.created_at`: the query reads every order of the statuses it keeps, which is instant on a demo and worth watching on a shop with hundreds of thousands of orders (see [Performance](#performance)).
+
+### Best sellers
+
+```sql
+SELECT op.product_ref,
+       SUM(op.quantity)                                                      AS units,
+       SUM(op.quantity * IF(op.was_in_promo = 1, op.promo_price, op.price)) AS revenue_excl_tax
+FROM order_product op
+GROUP BY op.product_ref
+ORDER BY units DESC, op.product_ref
+LIMIT 5;
+```
+
+This is the definition of the best sellers of the back office: **every order, whatever its status, excluding taxes**, grouped by product reference. On the demo shop, `PROD007` comes first with 21 units and 23 520 excluding taxes. Because of the status and the taxes, **these amounts do not add up to the revenue above**: do not put the two in the same total.
+
+To rank on the orders that earned revenue only, join `order` and `order_status` with the `WHERE` of the first query. The ranking then changes: on the demo, `PROD013` comes first with 21 units, `PROD007` is no longer in the first five.
+
+### Best customers
+
+```sql
+SELECT sub.customer_id, COUNT(*) AS orders, SUM(sub.computed) AS total
+FROM (
+  SELECT o.id, o.customer_id,
+    GREATEST(COALESCE((
+      SELECT SUM(ROUND(op.quantity, 3) * (
+        ROUND(IF(op.was_in_promo = 1, op.promo_price, op.price), 2) + (
+          SELECT COALESCE(SUM(ROUND(IF(op.was_in_promo = 1, opt.promo_amount, opt.amount), 2)), 0)
+          FROM order_product_tax opt WHERE opt.order_product_id = op.id)))
+      FROM order_product op WHERE op.order_id = o.id), 0) - o.discount, 0) + o.postage AS computed
+  FROM `order` o
+  JOIN order_status os ON os.id = o.status_id
+  WHERE CASE WHEN os.protected_status = 1 THEN os.code
+             ELSE COALESCE(NULLIF(os.equivalent_code, ''), os.code) END
+        IN ('paid', 'processing', 'sent')
+) sub
+GROUP BY sub.customer_id
+ORDER BY total DESC, sub.customer_id
+LIMIT 5;
+```
+
+On the demo: customer 6 (25 812,00), 3 (23 392,80), 8 (18 201,60), 4 (16 584,00) and 7 (5 961,60). The query returns identifiers, not names, so that the account does not need to read `customer`; the BI tool can join a name if you granted it.
+
+### Revenue by category
+
+```sql
+SELECT ci.title AS category,
+       SUM(op.quantity * IF(op.was_in_promo = 1, op.promo_price, op.price)) AS revenue_excl_tax
+FROM order_product op
+JOIN `order` o        ON o.id = op.order_id
+JOIN order_status os  ON os.id = o.status_id
+JOIN product p        ON p.ref = op.product_ref
+JOIN product_category pc ON pc.product_id = p.id AND pc.default_category = 1
+JOIN category_i18n ci ON ci.id = pc.category_id AND ci.locale = 'en_US'
+WHERE CASE WHEN os.protected_status = 1 THEN os.code
+           ELSE COALESCE(NULLIF(os.equivalent_code, ''), os.code) END
+      IN ('paid', 'processing', 'sent')
+GROUP BY pc.category_id, ci.title
+ORDER BY revenue_excl_tax DESC;
+```
+
+On the demo: Sofas 49 365, Chairs 22 146, Armchairs 21 882, Stools 1 587, excluding taxes.
+
+This query is not the one of the sales report. It counts a product in its **default category only**, excluding taxes, and it does not group subcategories under their parent, so it has no equivalent figure in the back office to compare with. A product deleted since the order has no line in `product`, so its sales are missing from the result: count them with a `LEFT JOIN` if you need them (the demo has none).
+
+## The traps of the data model
+
+- **The amount of an order is computed, not stored.** An order has no total column. The total is the sum of its lines with their taxes, rounded by the rule the order was placed under, minus `discount`, plus `postage`. Do not add `price` and `postage` yourself: the result differs from the invoice.
+- **Rounding depends on the order.** A shop that changed its rounding rule keeps a marker on the last order placed under each former rule (`last_legacy_rounding_order_id`, `last_sum_of_roundings_order_id`, `last_float_line_rounding_order_id`, `last_text_promo_price_order_id`), and the back-office expression adds a `CASE` branch per marker. The demo shop has none, so the queries above do not show them. If your shop has one, read `OrderFilters` and `OrderRoundingRule` in the core and reproduce the branches, or the revenue of the old orders will be off by cents.
+- **The revenue statuses are codes, not names.** A status counts when its code is `paid`, `processing` or `sent`, or when it is a custom status whose equivalent code is one of them. The demo has 8 statuses, six protected ones and two custom ones.
+- **Best sellers and revenue do not use the same orders.** See above: all statuses and excluding taxes for the first, three statuses and including taxes for the second.
+- **`order` is a reserved word.** Write it between backticks in every query, as above. The expression of the back office does not, and breaks in another tool.
+- **MariaDB limits correlated subqueries.** It passes the outer row down through one level of derived table only. That is why the queries wrap the expression in a single derived table (`sub`): adding a second level makes the query fail on MariaDB.
+- **Lines of a deleted product** keep their title and reference but no longer join to `product`.
+
+## Example: a chart in Metabase
+
+The steps below were run on Metabase 0.52 against the demo shop.
+
+1. Start Metabase, for example `docker run -d -p 3000:3000 --name metabase metabase/metabase:v0.52.6`, and finish its first-run screen at `http://localhost:3000`.
+2. **Add a database**. The form opens on PostgreSQL: change the engine to **MySQL** (Metabase uses it for MariaDB). Fill the host of your database server, port 3306, the database name, the user `bi_reader` and its password. If Metabase runs in a container next to DDEV, the host is the name of the DDEV database container (`ddev-<project>-db`) on the Docker network they share.
+3. Wait for the schema scan, then **New**, **SQL query**, choose the database of your shop, not the Sample Database that Metabase ships with, and paste the revenue-by-month query.
+4. Run it. Metabase returns one row per month.
+5. **Visualization**, choose **Line**. Metabase draws `orders` and `revenue` together, on two axes. Open the chart settings (the gear next to **Visualization**), and in **Y-axis** remove `orders`, so that the dimension is `month` and the only metric is `revenue`. **Save** the question.
+
+The question result has the same 12 months as the table of the query. To go further, add the question to a dashboard and set a filter on the date.
+
+## Performance
+
+- Run the BI tool on a replica or a copy, and schedule heavy refreshes outside opening hours.
+- The monthly revenue reads every order of the revenue statuses through `idx_order_status_id`, then the lines through `idx_order_product_order_id` and the tax rows through the index on `order_product_tax`. There is no index on `order.created_at`, so a date filter does not narrow the scan: on a large shop, add an index on your replica only, never on the production table without your own review.
+- The best sellers query reads the whole `order_product` table (no filter, no index used). Limit it with a date join on `order` for a large shop.
+- Let the BI tool cache the results: the figures of past months do not change.
+
+`EXPLAIN` on the demo shop (MariaDB 10.11), to show what to expect:
+
+| Query | Plan |
+|---|---|
+| Revenue by month, best customers | `order_status` read in full (8 rows), then `order` by `idx_order_status_id`; the lines and the tax rows are read by one lookup per order |
+| Best sellers | `order_product` read in full (161 rows), with a temporary table and a sort |
+| Revenue by category | `order_status` read in full, then every other table by an index |
+
+Only the small `order_status` table is read in full by the revenue queries. The cost on a large shop is the one lookup per order, not a scan.
+
+## Through the API
+
+When you cannot, or do not want to, open the database, the admin API returns the same orders as JSON:
+
+```shell
+GET /api/admin/orders
+GET /api/admin/orders/{id}
+GET /api/admin/products
+GET /api/admin/customers
+```
+
+The administrator who authenticates needs the `view` access on the matching resource (orders, products, customers); a resource the administrator cannot read answers 403. How to log in and refresh a token is in [Authentication](../api/authentication.md), and how to filter, sort and page the collections is in [Filters and pagination](../api/filters.md).
+
+The resources return orders, products and customers, not totals: the tool sums them itself, so a revenue over a year means paging through every order. For anything beyond a lookup, prefer the database access. (The resources were read in the code; no call was made against a running shop for this page.)
+
+## What this page does not guarantee
+
+- **The table list is a proposal**, awaiting the validation of the Thelia team.
+- **The monthly split varies between installs.** The totals, the best sellers, the best customers and the categories were reproduced on a fresh `bin/install --with-demo`; the revenue of the middle months was not identical on two installs.
+- **The figures were compared with the methods the dashboard calls, not with its screen.** On the demo shop, `OrderRepository::getRevenue()` returns 113 976,00 over 53 orders and `ProductRepository::findTopSellers()` returns the same five products as the best sellers query. The displayed dashboard was not read.
+- **The category query has no back-office counterpart** (see above).
+- **The Metabase steps were played screen by screen, on a copy of the demo database.** They ran in a browser on Metabase 0.52.6 with the `bi_reader` account, up to the saved question, which shows the line of the 12 months. The host name of a DDEV database container (step 2) was not tried: the test used a Docker network of its own.
+- **Shops with rounding markers** are not covered by a tested query.
