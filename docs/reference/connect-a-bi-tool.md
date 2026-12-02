@@ -98,7 +98,7 @@ GROUP BY month
 ORDER BY month;
 ```
 
-On the demo shop, the query returns 12 months, from 235,20 (the first month) to 23 989,20 (the best one), and the twelve amounts add up to 113 976,00. This is the figure to compare with the dashboard of the back office over the same period.
+On the demo shop, the query returns 12 months, the first one at 235,20, and the twelve amounts add up to 113 976,00. This is the figure to compare with the dashboard of the back office over the same period. The split between the months is not the same on every install: two fresh installs gave a best month of 23 989,20 and of 24 116,40, with the same total. Compare the total, not a month.
 
 Add `AND o.created_at >= '2026-01-01' AND o.created_at < '2027-01-01'` to the inner `WHERE` to limit the period. There is no index on `order.created_at`: the query reads every order of the statuses it keeps, which is instant on a demo and worth watching on a shop with hundreds of thousands of orders (see [Performance](#performance)).
 
@@ -222,7 +222,7 @@ The resources return orders, products and customers, not totals: the tool sums t
 ## What this page does not guarantee
 
 - **The table list is a proposal**, awaiting the validation of the Thelia team.
-- **The figures were not reproduced on a fresh install.** They come from a copy of a demo database; a clean `bin/install --with-demo` into a second database failed in the same session, so the claim "a fresh install gives these figures" is not established.
+- **The monthly split varies between installs.** The totals, the best sellers, the best customers and the categories were reproduced on a fresh `bin/install --with-demo`; the revenue of the middle months was not identical on two installs.
 - **The figures were compared with the methods the dashboard calls, not with its screen.** On the demo shop, `OrderRepository::getRevenue()` returns 113 976,00 over 53 orders and `ProductRepository::findTopSellers()` returns the same five products as the best sellers query. The displayed dashboard was not read.
 - **The category query has no back-office counterpart** (see above).
 - **The Metabase question was created through its API, not through the screens.** The saved question was opened in a browser and shows the line of the 12 months, but the clicks of the steps above were not played one by one.
