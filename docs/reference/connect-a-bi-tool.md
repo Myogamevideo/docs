@@ -180,10 +180,10 @@ This query is not the one of the sales report. It counts a product in its **defa
 The steps below were run on Metabase 0.52 against the demo shop.
 
 1. Start Metabase, for example `docker run -d -p 3000:3000 --name metabase metabase/metabase:v0.52.6`, and finish its first-run screen at `http://localhost:3000`.
-2. **Add a database**, engine **MySQL** (Metabase uses it for MariaDB). Fill the host of your database server, port 3306, the database name, the user `bi_reader` and its password. If Metabase runs in a container next to DDEV, the host is the name of the DDEV database container (`ddev-<project>-db`) on the Docker network they share.
-3. Wait for the schema scan, then **New**, **SQL query**, choose the database and paste the revenue-by-month query.
+2. **Add a database**. The form opens on PostgreSQL: change the engine to **MySQL** (Metabase uses it for MariaDB). Fill the host of your database server, port 3306, the database name, the user `bi_reader` and its password. If Metabase runs in a container next to DDEV, the host is the name of the DDEV database container (`ddev-<project>-db`) on the Docker network they share.
+3. Wait for the schema scan, then **New**, **SQL query**, choose the database of your shop, not the Sample Database that Metabase ships with, and paste the revenue-by-month query.
 4. Run it. Metabase returns one row per month.
-5. **Visualization**, choose **Line**; the dimension is `month` and the metric `revenue`. **Save** the question.
+5. **Visualization**, choose **Line**. Metabase draws `orders` and `revenue` together, on two axes. Open the chart settings (the gear next to **Visualization**), and in **Y-axis** remove `orders`, so that the dimension is `month` and the only metric is `revenue`. **Save** the question.
 
 The question result has the same 12 months as the table of the query. To go further, add the question to a dashboard and set a filter on the date.
 
@@ -225,5 +225,5 @@ The resources return orders, products and customers, not totals: the tool sums t
 - **The monthly split varies between installs.** The totals, the best sellers, the best customers and the categories were reproduced on a fresh `bin/install --with-demo`; the revenue of the middle months was not identical on two installs.
 - **The figures were compared with the methods the dashboard calls, not with its screen.** On the demo shop, `OrderRepository::getRevenue()` returns 113 976,00 over 53 orders and `ProductRepository::findTopSellers()` returns the same five products as the best sellers query. The displayed dashboard was not read.
 - **The category query has no back-office counterpart** (see above).
-- **The Metabase question was created through its API, not through the screens.** The saved question was opened in a browser and shows the line of the 12 months, but the clicks of the steps above were not played one by one.
+- **The Metabase steps were played screen by screen, on a copy of the demo database.** They ran in a browser on Metabase 0.52.6 with the `bi_reader` account, up to the saved question, which shows the line of the 12 months. The host name of a DDEV database container (step 2) was not tried: the test used a Docker network of its own.
 - **Shops with rounding markers** are not covered by a tested query.
