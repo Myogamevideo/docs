@@ -77,7 +77,8 @@ and that a stylesheet is served from its precompressed copy. A page that redirec
 measure: an account page measured signed out would be the sign-in form under another name.
 
 The workflow is `.github/workflows/lighthouse.yml` of the core. Each release carries the figures
-measured on it, as `lighthouse.md` and two JSON files attached to the release on GitHub.
+measured on it, as `lighthouse.md` and JSON files attached to the release on GitHub. The same job
+measures the EcoIndex of the same pages: see [Eco-design](./eco-design.md).
 
 ## Measure it yourself
 
