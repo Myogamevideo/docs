@@ -70,7 +70,24 @@ If a report needs the name of a customer, grant the single columns it needs (`GR
 
 ## Reference queries
 
-All the queries count the **orders that earned revenue**: those whose status is `paid`, `processing` or `sent`, as the sales report does with its paid-orders switch. They compute the amount of an order with the same expression as the back office (`OrderFilters::totalAmountSqlExpression()`), so the revenue is the one of the dashboard: lines with their taxes, minus the discount, plus the shipping costs.
+All the queries count the **orders that earned revenue**: those whose status is `paid`, `processing` or `sent`, as the sales report does with its paid-orders switch. They compute the amount of an order the way the core does (`Order::getTotalAmount()`): the lines with their taxes, rounded to the cent as a sum, minus the discount (never more than the lines, and a missing discount counts as zero), plus the shipping costs.
+
+The lines are rounded by the **rounding mode** of the shop, and the queries below are written for the default one, **sum of roundings** (the unit price and the unit tax are rounded to the cent, then multiplied by the quantity). Read the mode before you trust a figure:
+
+```sql
+SELECT value FROM config WHERE name = 'order_rounding_mode';
+```
+
+No row, or `1`, is the default mode. `2` is **rounding of sums**, used by shops that sell by weight or volume: the line is multiplied at full precision and its total is rounded. In that mode, replace the line expression of the queries below, the `ROUND(op.quantity, 3) * (…)` product inside `SUM(…)`, by:
+
+```sql
+ROUND(CAST(ROUND(op.quantity, 3) * (
+  IF(op.was_in_promo = 1, op.promo_price, op.price) + (
+    SELECT COALESCE(SUM(IF(op.was_in_promo = 1, opt.promo_amount, opt.amount)), 0)
+    FROM order_product_tax opt WHERE opt.order_product_id = op.id)) AS DECIMAL(20,6)), 2)
+```
+
+The difference is not a few cents on a shop selling by weight: 1 250 g at 0,0148 per gram is 18,50 in rounding of sums and 12,50 in the default mode. The order total is rounded to the cent in both modes.
 
 Expected results on the demo shop: **53 orders** and **113 976,00** of revenue, an average basket of **2 150,49**.
 
@@ -79,15 +96,15 @@ Expected results on the demo shop: **53 orders** and **113 976,00** of revenue, 
 ```sql
 SELECT DATE_FORMAT(sub.created_at, '%Y-%m') AS month,
        COUNT(*)                             AS orders,
-       SUM(sub.computed)                    AS revenue
+       SUM(sub.items - LEAST(COALESCE(sub.discount, 0), sub.items) + sub.postage) AS revenue
 FROM (
-  SELECT o.id, o.created_at,
-    GREATEST(COALESCE((
-      SELECT SUM(ROUND(op.quantity, 3) * (
+  SELECT o.created_at, o.discount, o.postage,
+    COALESCE((
+      SELECT ROUND(CAST(SUM(ROUND(op.quantity, 3) * (
         ROUND(IF(op.was_in_promo = 1, op.promo_price, op.price), 2) + (
           SELECT COALESCE(SUM(ROUND(IF(op.was_in_promo = 1, opt.promo_amount, opt.amount), 2)), 0)
-          FROM order_product_tax opt WHERE opt.order_product_id = op.id)))
-      FROM order_product op WHERE op.order_id = o.id), 0) - o.discount, 0) + o.postage AS computed
+          FROM order_product_tax opt WHERE opt.order_product_id = op.id))) AS DECIMAL(20,6)), 2)
+      FROM order_product op WHERE op.order_id = o.id), 0) AS items
   FROM `order` o
   JOIN order_status os ON os.id = o.status_id
   WHERE CASE WHEN os.protected_status = 1 THEN os.code
@@ -121,15 +138,15 @@ To rank on the orders that earned revenue only, join `order` and `order_status` 
 ### Best customers
 
 ```sql
-SELECT sub.customer_id, COUNT(*) AS orders, SUM(sub.computed) AS total
+SELECT sub.customer_id, COUNT(*) AS orders, SUM(sub.items - LEAST(COALESCE(sub.discount, 0), sub.items) + sub.postage) AS total
 FROM (
-  SELECT o.id, o.customer_id,
-    GREATEST(COALESCE((
-      SELECT SUM(ROUND(op.quantity, 3) * (
+  SELECT o.customer_id, o.discount, o.postage,
+    COALESCE((
+      SELECT ROUND(CAST(SUM(ROUND(op.quantity, 3) * (
         ROUND(IF(op.was_in_promo = 1, op.promo_price, op.price), 2) + (
           SELECT COALESCE(SUM(ROUND(IF(op.was_in_promo = 1, opt.promo_amount, opt.amount), 2)), 0)
-          FROM order_product_tax opt WHERE opt.order_product_id = op.id)))
-      FROM order_product op WHERE op.order_id = o.id), 0) - o.discount, 0) + o.postage AS computed
+          FROM order_product_tax opt WHERE opt.order_product_id = op.id))) AS DECIMAL(20,6)), 2)
+      FROM order_product op WHERE op.order_id = o.id), 0) AS items
   FROM `order` o
   JOIN order_status os ON os.id = o.status_id
   WHERE CASE WHEN os.protected_status = 1 THEN os.code
@@ -167,8 +184,8 @@ This query is not the one of the sales report. It counts a product in its **defa
 
 ## The traps of the data model
 
-- **The amount of an order is computed, not stored.** An order has no total column. The total is the sum of its lines with their taxes, rounded by the rule the order was placed under, minus `discount`, plus `postage`. Do not add `price` and `postage` yourself: the result differs from the invoice.
-- **Rounding depends on the order.** A shop that changed its rounding rule keeps a marker on the last order placed under each former rule (`last_legacy_rounding_order_id`, `last_sum_of_roundings_order_id`, `last_float_line_rounding_order_id`, `last_text_promo_price_order_id`), and the back-office expression adds a `CASE` branch per marker. The demo shop has none, so the queries above do not show them. If your shop has one, read `OrderFilters` and `OrderRoundingRule` in the core and reproduce the branches, or the revenue of the old orders will be off by cents.
+- **The amount of an order is computed, not stored.** An order has no total column. The total is the sum of its lines with their taxes, rounded by the rule the order was placed under, minus `discount` (nullable: a `NULL` discount makes the whole expression `NULL`, and `SUM` then drops the order while `COUNT(*)` keeps it), plus `postage`. Do not add `price` and `postage` yourself: the result differs from the invoice.
+- **Rounding depends on the order.** A shop that changed its rounding rule keeps a marker on the last order placed under each former rule (`last_legacy_rounding_order_id`, `last_sum_of_roundings_order_id`, `last_float_line_rounding_order_id`, `last_text_promo_price_order_id`), and the core adds a `CASE` branch per marker (`Thelia\Domain\Order\Sql\OrderAmountSql`), and so does the dashboard of the back-office theme (`OrderFilters`, `OrderRoundingRule`). The demo shop has none, so the queries above do not show them. If your shop has one, read those classes and reproduce the branches, or the revenue of the old orders will be off by cents.
 - **The revenue statuses are codes, not names.** A status counts when its code is `paid`, `processing` or `sent`, or when it is a custom status whose equivalent code is one of them. The demo has 8 statuses, six protected ones and two custom ones.
 - **Best sellers and revenue do not use the same orders.** See above: all statuses and excluding taxes for the first, three statuses and including taxes for the second.
 - **`order` is a reserved word.** Write it between backticks in every query, as above. The expression of the back office does not, and breaks in another tool.
@@ -223,6 +240,8 @@ The resources return orders, products and customers, not totals: the tool sums t
 
 - **The table list is a proposal**, awaiting the validation of the Thelia team.
 - **The monthly split varies between installs.** The totals, the best sellers, the best customers and the categories were reproduced on a fresh `bin/install --with-demo`; the revenue of the middle months was not identical on two installs.
+- **`OrderFilters`, `OrderRoundingRule`, `OrderRepository::getRevenue()` and `ProductRepository::findTopSellers()` ship with the back-office theme (`default-twig`), not with the core.** The core side of the rules is `Order::getTotalAmount()` and `OrderAmountSql`.
+- **Rounding of sums was checked on one line, not on a shop.** The variant above was run on the 1 250 g example (18,50) and not on orders placed in that mode; the demo shop runs the default mode.
 - **The figures were compared with the methods the dashboard calls, not with its screen.** On the demo shop, `OrderRepository::getRevenue()` returns 113 976,00 over 53 orders and `ProductRepository::findTopSellers()` returns the same five products as the best sellers query. The displayed dashboard was not read.
 - **The category query has no back-office counterpart** (see above).
 - **The Metabase steps were played screen by screen, on a copy of the demo database.** They ran in a browser on Metabase 0.52.6 with the `bi_reader` account, up to the saved question, which shows the line of the 12 months. The host name of a DDEV database container (step 2) was not tried: the test used a Docker network of its own.
