@@ -48,6 +48,8 @@ mysql -u bi_reader -p shop -e "UPDATE \`order\` SET postage = 0 WHERE id = 0"
 
 The same attempt with `INSERT` and `DELETE` is refused with the same error, a `SELECT` on `customer` is refused, and so is any other database.
 
+Run this check from the machine the BI tool connects from. On the database server itself, an anonymous account (`''@'localhost'`, present on some installs) takes precedence over `'bi_reader'@'%'` and the login fails with `ERROR 1045 (28000): Access denied`, which looks like a wrong password but is not.
+
 ### Tables to read, and tables to leave alone
 
 :::note To be confirmed by the Thelia team
@@ -191,6 +193,16 @@ The question result has the same 12 months as the table of the query. To go furt
 - The monthly revenue reads every order of the revenue statuses through `idx_order_status_id`, then the lines through `idx_order_product_order_id` and the tax rows through the index on `order_product_tax`. There is no index on `order.created_at`, so a date filter does not narrow the scan: on a large shop, add an index on your replica only, never on the production table without your own review.
 - The best sellers query reads the whole `order_product` table (no filter, no index used). Limit it with a date join on `order` for a large shop.
 - Let the BI tool cache the results: the figures of past months do not change.
+
+`EXPLAIN` on the demo shop (MariaDB 10.11), to show what to expect:
+
+| Query | Plan |
+|---|---|
+| Revenue by month, best customers | `order_status` read in full (8 rows), then `order` by `idx_order_status_id`; the lines and the tax rows are read by one lookup per order |
+| Best sellers | `order_product` read in full (161 rows), with a temporary table and a sort |
+| Revenue by category | `order_status` read in full, then every other table by an index |
+
+Only the small `order_status` table is read in full by the revenue queries. The cost on a large shop is the one lookup per order, not a scan.
 
 ## Through the API
 
