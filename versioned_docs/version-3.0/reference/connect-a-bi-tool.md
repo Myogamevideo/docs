@@ -31,11 +31,8 @@ GRANT SELECT ON shop.`order`            TO 'bi_reader'@'%';
 GRANT SELECT ON shop.order_product      TO 'bi_reader'@'%';
 GRANT SELECT ON shop.order_product_tax  TO 'bi_reader'@'%';
 GRANT SELECT ON shop.order_status       TO 'bi_reader'@'%';
-GRANT SELECT ON shop.order_status_i18n  TO 'bi_reader'@'%';
 GRANT SELECT ON shop.product            TO 'bi_reader'@'%';
-GRANT SELECT ON shop.product_i18n       TO 'bi_reader'@'%';
 GRANT SELECT ON shop.product_category   TO 'bi_reader'@'%';
-GRANT SELECT ON shop.category           TO 'bi_reader'@'%';
 GRANT SELECT ON shop.category_i18n      TO 'bi_reader'@'%';
 ```
 
@@ -53,13 +50,13 @@ Run this check from the machine the BI tool connects from. On the database serve
 ### Tables to read, and tables to leave alone
 
 :::note To be confirmed by the Thelia team
-This list is a proposal, built from the ten tables the queries below read. It is not an official list.
+This list is a proposal, built from the seven tables the queries below read. It is not an official list. `config` is read once, to check the rounding mode, and is deliberately left out: see [Reference queries](#reference-queries).
 :::
 
 | Safe to grant | Why |
 |---|---|
-| `order`, `order_product`, `order_product_tax`, `order_status`, `order_status_i18n` | What was sold, when, at which price and tax |
-| `product`, `product_i18n`, `product_category`, `category`, `category_i18n` | What the lines refer to |
+| `order`, `order_product`, `order_product_tax`, `order_status` | What was sold, when, at which price and tax |
+| `product`, `product_category`, `category_i18n` | What the lines refer to. Add `product_i18n` if the BI tool must show product titles. |
 
 | Leave alone | Why |
 |---|---|
@@ -72,7 +69,7 @@ If a report needs the name of a customer, grant the single columns it needs (`GR
 
 All the queries count the **orders that earned revenue**: those whose status is `paid`, `processing` or `sent`, as the sales report does with its paid-orders switch. They compute the amount of an order the way the core does (`Order::getTotalAmount()`): the lines with their taxes, rounded to the cent as a sum, minus the discount (never more than the lines, and a missing discount counts as zero), plus the shipping costs.
 
-The lines are rounded by the **rounding mode** of the shop, and the queries below are written for the default one, **sum of roundings** (the unit price and the unit tax are rounded to the cent, then multiplied by the quantity). Read the mode before you trust a figure:
+The lines are rounded by the **rounding mode** of the shop, and the queries below are written for the default one, **sum of roundings** (the unit price and the unit tax are rounded to the cent, then multiplied by the quantity). Read the mode before you trust a figure, once, with the account of the shop or an administrator and not with `bi_reader`: the `config` table also holds secrets such as `form.secret`, so the read-only account is not granted it.
 
 ```sql
 SELECT value FROM config WHERE name = 'order_rounding_mode';
@@ -208,7 +205,7 @@ On the demo: Sofas 59 238, Chairs 26 575,20, Armchairs 26 258,40, Stools 1 904,4
 ## The traps of the data model
 
 - **The amount of an order is computed, not stored.** An order has no total column. The total is the sum of its lines with their taxes, rounded by the rule the order was placed under, minus `discount` (nullable: a `NULL` discount makes the whole expression `NULL`, and `SUM` then drops the order while `COUNT(*)` keeps it), plus `postage`. Do not add `price` and `postage` yourself: the result differs from the invoice.
-- **Rounding depends on the order.** A shop that changed its rounding rule keeps a marker on the last order placed under each former rule (`last_legacy_rounding_order_id`, `last_sum_of_roundings_order_id`, `last_float_line_rounding_order_id`, `last_text_promo_price_order_id`), and the core adds a `CASE` branch per marker (`Thelia\Domain\Order\Sql\OrderAmountSql`), and so does the dashboard of the back-office theme (`OrderFilters`, `OrderRoundingRule`). The demo shop has none, so the queries above do not show them. If your shop has one, read those classes and reproduce the branches, or the revenue of the old orders will be off by cents.
+- **Rounding depends on the order.** A shop that changed its rounding rule keeps a marker on the last order placed under each former rule (`last_legacy_rounding_order_id`, `last_sum_of_roundings_order_id`, `last_float_line_rounding_order_id`, `last_text_promo_price_order_id`), and the core adds a `CASE` branch per marker (`Thelia\Domain\Order\Sql\OrderAmountSql`), and so does the dashboard of the back-office theme (`OrderFilters`, `OrderRoundingRule`). They are rows of the `config` table, which `bi_reader` cannot read. The demo shop has none, so the queries above do not show them. If your shop has one, read those classes and reproduce the branches, or the revenue of the old orders will be off by cents.
 - **The revenue statuses are codes, not names.** A status counts when its code is `paid`, `processing` or `sent`, or when it is a custom status whose equivalent code is one of them. The demo has 8 statuses, six protected ones and two custom ones.
 - **Best sellers and revenue do not use the same orders.** See above: all statuses and excluding taxes for the first, three statuses and including taxes for the second.
 - **`order` is a reserved word.** Write it between backticks in every query, as above. The expression of the back office does not, and breaks in another tool.
