@@ -180,7 +180,30 @@ ORDER BY revenue_excl_tax DESC;
 
 On the demo: Sofas 49 365, Chairs 22 146, Armchairs 21 882, Stools 1 587, excluding taxes.
 
-This query is not the one of the sales report. It counts a product in its **default category only**, excluding taxes, and it does not group subcategories under their parent, so it has no equivalent figure in the back office to compare with. A product deleted since the order has no line in `product`, so its sales are missing from the result: count them with a `LEFT JOIN` if you need them (the demo has none).
+This is the version **excluding taxes**. It counts a product in its **default category only**, and it does not group subcategories under their parent. A product deleted since the order has no line in `product`, so its sales are missing from the result: count them with a `LEFT JOIN` if you need them (the demo has none).
+
+The sales report of the back office shows the sales by category **including taxes**. To get its figures, use the same query with the line total of the revenue queries (here for the default rounding mode; for the other mode, see the replacement above):
+
+```sql
+SELECT ci.title AS category,
+       SUM(ROUND(op.quantity, 3) * (
+         ROUND(IF(op.was_in_promo = 1, op.promo_price, op.price), 2) + (
+           SELECT COALESCE(SUM(ROUND(IF(op.was_in_promo = 1, opt.promo_amount, opt.amount), 2)), 0)
+           FROM order_product_tax opt WHERE opt.order_product_id = op.id))) AS revenue_incl_tax
+FROM order_product op
+JOIN `order` o        ON o.id = op.order_id
+JOIN order_status os  ON os.id = o.status_id
+JOIN product p        ON p.ref = op.product_ref
+JOIN product_category pc ON pc.product_id = p.id AND pc.default_category = 1
+JOIN category_i18n ci ON ci.id = pc.category_id AND ci.locale = 'en_US'
+WHERE CASE WHEN os.protected_status = 1 THEN os.code
+           ELSE COALESCE(NULLIF(os.equivalent_code, ''), os.code) END
+      IN ('paid', 'processing', 'sent')
+GROUP BY pc.category_id, ci.title
+ORDER BY revenue_incl_tax DESC;
+```
+
+On the demo: Sofas 59 238, Chairs 26 575,20, Armchairs 26 258,40, Stools 1 904,40, the figures of the report for the categories that hold the products. The report also adds each subcategory to its parent (Living Room 85 496,40, Dining Room 28 479,60): do that roll-up in the BI tool. The query is exact when every line is a whole number of cents. For lines sold by weight, the report moves the cents that the rounding of an order adds onto one of its lines, so the figure of a category can differ by a few cents, and it counts services and bundle components on rules of their own.
 
 ## The traps of the data model
 
@@ -243,6 +266,6 @@ The resources return orders, products and customers, not totals: the tool sums t
 - **`OrderFilters`, `OrderRoundingRule`, `OrderRepository::getRevenue()` and `ProductRepository::findTopSellers()` ship with the back-office theme (`default-twig`), not with the core.** The core side of the rules is `Order::getTotalAmount()` and `OrderAmountSql`.
 - **Rounding of sums was checked on one line, not on a shop.** The variant above was run on the 1 250 g example (18,50) and not on orders placed in that mode; the demo shop runs the default mode.
 - **The figures were compared with the methods the dashboard calls, not with its screen.** On the demo shop, `OrderRepository::getRevenue()` returns 113 976,00 over 53 orders and `ProductRepository::findTopSellers()` returns the same five products as the best sellers query. The displayed dashboard was not read.
-- **The category query has no back-office counterpart** (see above).
+- **The category figures were compared with the sales report's calculator on the demo shop**, for the version including taxes and the categories that hold the products. Lines sold by weight, services and bundle components were not compared.
 - **The Metabase steps were played screen by screen, on a copy of the demo database.** They ran in a browser on Metabase 0.52.6 with the `bi_reader` account, up to the saved question, which shows the line of the 12 months. The host name of a DDEV database container (step 2) was not tried: the test used a Docker network of its own.
 - **Shops with rounding markers** are not covered by a tested query.
