@@ -49,8 +49,8 @@ Run this check from the machine the BI tool connects from. On the database serve
 
 ### Tables to read, and tables to leave alone
 
-:::note To be confirmed by the Thelia team
-This list is a proposal, built from the seven tables the queries below read. It is not an official list. `config` is read once, to check the rounding mode, and is deliberately left out: see [Reference queries](#reference-queries).
+:::note What stays stable
+These are the seven tables the queries below read. Within a version line (3.4.0, 3.4.1…), these tables and the columns the queries use do not change. A minor version (3.4 to 3.5) may change them: its upgrade notes say so, and this page is updated with it. `config` is read once, to check the rounding mode, and is deliberately left out: see [Reference queries](#reference-queries).
 :::
 
 | Safe to grant | Why |
@@ -269,7 +269,7 @@ The resources return orders, products and customers, not totals: the tool sums t
 
 ## What this page does not guarantee
 
-- **The table list is a proposal**, awaiting the validation of the Thelia team.
+- **The tables can change between minor versions.** Only a patch release of the same line keeps them as they are; read the upgrade notes before you upgrade a shop a BI tool reads.
 - **The monthly split varies between installs.** The totals, the best sellers, the best customers and the categories were reproduced on a fresh `bin/install --with-demo`; the revenue of the middle months was not identical on two installs.
 - **`OrderFilters`, `OrderRoundingRule`, `OrderRepository::getRevenue()` and `ProductRepository::findTopSellers()` ship with the back-office theme (`default-twig`), not with the core.** The core side of the rules is `Order::getTotalAmount()` and `OrderAmountSql`.
 - **Rounding of sums was checked on one line, not on a shop.** The variant above was run on the 1 250 g example (18,50) and not on orders placed in that mode; the demo shop runs the default mode.
