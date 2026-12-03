@@ -115,7 +115,7 @@ GROUP BY month
 ORDER BY month;
 ```
 
-On the demo shop, the query returns 12 months, the first one at 235,20, and the twelve amounts add up to 113 976,00. This is the figure to compare with the dashboard of the back office over the same period. The split between the months is not the same on every install: two fresh installs gave a best month of 23 989,20 and of 24 116,40, with the same total. Compare the total, not a month.
+On the demo shop, the query returns 12 months, the first one at 235,20, and the twelve amounts add up to 113 976,00. This is the figure to compare with the back office. The dashboard has no free period, only presets (today, 7 days, 30 days, 90 days, this month, this year), so pick the preset that covers the orders you want. The result of a preset depends on the day you read it: on 3 December 2026, **This year** showed 113 740,80 on the demo shop, which is the total above minus the 235,20 of December 2025. The sales report accepts any period and shows 113 976,00 for the same twelve months, with the paid-orders switch on. The split between the months is not the same on every install: two fresh installs gave a best month of 23 989,20 and of 24 116,40, with the same total. Compare the total, not a month.
 
 Add `AND o.created_at >= '2026-01-01' AND o.created_at < '2027-01-01'` to the inner `WHERE` to limit the period. There is no index on `order.created_at`: the query reads every order of the statuses it keeps, which is instant on a demo and worth watching on a shop with hundreds of thousands of orders (see [Performance](#performance)).
 
