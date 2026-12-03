@@ -72,10 +72,11 @@ All the queries count the **orders that earned revenue**: those whose status is 
 The lines are rounded by the **rounding mode** of the shop, and the queries below are written for the default one, **sum of roundings** (the unit price and the unit tax are rounded to the cent, then multiplied by the quantity). Read the mode before you trust a figure, once, with the account of the shop or an administrator and not with `bi_reader`: the `config` table also holds secrets such as `form.secret`, so the read-only account is not granted it.
 
 ```sql
-SELECT value FROM config WHERE name = 'order_rounding_mode';
+SELECT name, value FROM config
+WHERE name IN ('order_rounding_mode', 'last_sum_of_roundings_order_id');
 ```
 
-No row, or `1`, is the default mode. `2` is **rounding of sums**, used by shops that sell by weight or volume: the line is multiplied at full precision and its total is rounded. In that mode, replace the line expression of the queries below, the `ROUND(op.quantity, 3) * (…)` product inside `SUM(…)`, by:
+No `order_rounding_mode` row, or `1`, is the default mode. `2` is **rounding of sums**, used by shops that sell by weight or volume: the line is multiplied at full precision and its total is rounded. In that mode, replace the line expression of the queries below, the `ROUND(op.quantity, 3) * (…)` product inside `SUM(…)`, by:
 
 ```sql
 ROUND(CAST(ROUND(op.quantity, 3) * (
@@ -85,6 +86,8 @@ ROUND(CAST(ROUND(op.quantity, 3) * (
 ```
 
 The difference is not a few cents on a shop selling by weight: 1 250 g at 0,0148 per gram is 18,50 in rounding of sums and 12,50 in the default mode. The order total is rounded to the cent in both modes.
+
+A shop that switched with `thelia:order:rounding-mode` keeps the old rule for the orders it had already placed: those whose id is up to `last_sum_of_roundings_order_id` (no such row means none). Use the default expression for them (`AND o.id <= <that id>`), the replacement for the others (`AND o.id > <that id>`), and add the two results. On a copy of the demo shop with a weight line on an order placed before the switch, the replacement alone gave 257,40 where the core gives 247,70.
 
 Expected results on the demo shop: **53 orders** and **113 976,00** of revenue, an average basket of **2 150,49**.
 
@@ -177,7 +180,7 @@ ORDER BY revenue_excl_tax DESC;
 
 On the demo: Sofas 49 365, Chairs 22 146, Armchairs 21 882, Stools 1 587, excluding taxes.
 
-This is the version **excluding taxes**. It counts a product in its **default category only**, and it does not group subcategories under their parent. A product deleted since the order has no line in `product`, so its sales are missing from the result: count them with a `LEFT JOIN` if you need them (the demo has none).
+This is the version **excluding taxes**. It counts a product in its **default category only**, and it does not group subcategories under their parent. A product deleted since the order has no line in `product`, so its sales are missing from the result: count them with a `LEFT JOIN` if you need them (the demo has none). The service lines (a gift wrapping) are missing too: the sales report shows them apart, under Services.
 
 The sales report of the back office shows the sales by category **including taxes**. To get its figures, use the same query with the line total of the revenue queries (here for the default rounding mode; for the other mode, see the replacement above):
 
