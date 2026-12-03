@@ -36,7 +36,7 @@ GRANT SELECT ON shop.product_category   TO 'bi_reader'@'%';
 GRANT SELECT ON shop.category_i18n      TO 'bi_reader'@'%';
 ```
 
-Replace `shop` with the name of the database and `'%'` with the host the BI tool connects from. Then check that the account is read-only:
+Run these statements as a MariaDB user that can create accounts: `root`, or the database administrator of your hosting (on DDEV, `ddev mysql -u root -proot`). Replace `shop` with the name of the database, the `DATABASE_NAME` of the shop's `.env.local` (`db` on DDEV), and `'%'` with the host the BI tool connects from. Then check that the account is read-only:
 
 ```shell
 mysql -u bi_reader -p shop -e "UPDATE \`order\` SET postage = 0 WHERE id = 0"
@@ -69,7 +69,7 @@ If a report needs the name of a customer, grant the single columns it needs (`GR
 
 All the queries count the **orders that earned revenue**: those whose status is `paid`, `processing` or `sent`, as the [sales report](../back-office/sales-report.md) does with its paid-orders switch. They compute the amount of an order the way the core does (`Order::getTotalAmount()`): the lines with their taxes, rounded to the cent as a sum, minus the discount (never more than the lines, and a missing discount counts as zero), plus the shipping costs.
 
-The lines are rounded by the **rounding mode** of the shop, and the queries below are written for the default one, **sum of roundings** (the unit price and the unit tax are rounded to the cent, then multiplied by the quantity). Read the mode before you trust a figure, once, with the account of the shop or an administrator and not with `bi_reader`: the `config` table also holds secrets such as `form.secret`, so the read-only account is not granted it.
+The lines are rounded by the **rounding mode** of the shop, and the queries below are written for the default one, **sum of roundings** (the unit price and the unit tax are rounded to the cent, then multiplied by the quantity). Read the mode before you trust a figure, once, with the account of the shop (`DATABASE_USER` and `DATABASE_PASSWORD` in its `.env.local`; `ddev mysql` on DDEV) or an administrator, and not with `bi_reader`: the `config` table also holds secrets such as `form.secret`, so the read-only account is not granted it.
 
 ```sql
 SELECT name, value FROM config
@@ -228,7 +228,7 @@ On the demo: Sofas 59 238, Chairs 26 575,20, Armchairs 26 258,40, Stools 1 904,4
 The steps below were run on Metabase 0.52 against the demo shop.
 
 1. Start Metabase, for example `docker run -d -p 3000:3000 --name metabase metabase/metabase:v0.52.6`, and finish its first-run screen at `http://localhost:3000`.
-2. **Add a database**. The form opens on PostgreSQL: change the engine to **MySQL** (Metabase uses it for MariaDB). Fill the host of your database server, port 3306, the database name, the user `bi_reader` and its password. If Metabase runs in a container next to DDEV, the host is the name of the DDEV database container (`ddev-<project>-db`) on the Docker network they share.
+2. **Add a database**. The form opens on PostgreSQL: change the engine to **MySQL** (Metabase uses it for MariaDB). Fill the host of your database server, port 3306, the database name, the user `bi_reader` and its password. If Metabase runs in a container next to DDEV, attach it to the network every DDEV project joins (`docker network connect ddev_default metabase`); the host is then the database container of the project, `ddev-<project>-db`, where `<project>` is the name `ddev describe` prints.
 3. Wait for the schema scan, then **New**, **SQL query**, choose the database of your shop, not the Sample Database that Metabase ships with, and paste the revenue-by-month query.
 4. Run it. Metabase returns one row per month.
 5. **Visualization**, choose **Line**. Metabase draws `orders` and `revenue` together, on two axes. Open the chart settings (the gear next to **Visualization**), and in **Y-axis** remove `orders`, so that the dimension is `month` and the only metric is `revenue`. **Save** the question.
