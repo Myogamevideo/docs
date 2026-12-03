@@ -163,29 +163,38 @@ On the demo: customer 6 (25 812,00), 3 (23 392,80), 8 (18 201,60), 4 (16 584,00)
 ### Revenue by category
 
 ```sql
-SELECT ci.title AS category,
+SELECT COALESCE(
+         (SELECT ci.title FROM category_i18n ci
+          WHERE ci.id = pc.category_id AND ci.locale = 'en_US' AND ci.title <> ''),
+         (SELECT MIN(ci.title) FROM category_i18n ci
+          WHERE ci.id = pc.category_id AND ci.title <> '')) AS category,
        SUM(op.quantity * IF(op.was_in_promo = 1, op.promo_price, op.price)) AS revenue_excl_tax
 FROM order_product op
 JOIN `order` o        ON o.id = op.order_id
 JOIN order_status os  ON os.id = o.status_id
 JOIN product p        ON p.ref = op.product_ref
 JOIN product_category pc ON pc.product_id = p.id AND pc.default_category = 1
-JOIN category_i18n ci ON ci.id = pc.category_id AND ci.locale = 'en_US'
 WHERE CASE WHEN os.protected_status = 1 THEN os.code
            ELSE COALESCE(NULLIF(os.equivalent_code, ''), os.code) END
       IN ('paid', 'processing', 'sent')
-GROUP BY pc.category_id, ci.title
+GROUP BY pc.category_id
 ORDER BY revenue_excl_tax DESC;
 ```
 
 On the demo: Sofas 49 365, Chairs 22 146, Armchairs 21 882, Stools 1 587, excluding taxes.
+
+The title is read in `en_US`; replace it with the language of your back office. A category without a title in that language takes its title in another language, as the sales report does, so that its sales are never dropped.
 
 This is the version **excluding taxes**. It counts a product in its **default category only**, and it does not group subcategories under their parent. A product deleted since the order has no line in `product`, so its sales are missing from the result: count them with a `LEFT JOIN` if you need them (the demo has none). The service lines (a gift wrapping) are missing too: the sales report shows them apart, under Services.
 
 The sales report of the back office shows the sales by category **including taxes**. To get its figures, use the same query with the line total of the revenue queries (here for the default rounding mode; for the other mode, see the replacement above):
 
 ```sql
-SELECT ci.title AS category,
+SELECT COALESCE(
+         (SELECT ci.title FROM category_i18n ci
+          WHERE ci.id = pc.category_id AND ci.locale = 'en_US' AND ci.title <> ''),
+         (SELECT MIN(ci.title) FROM category_i18n ci
+          WHERE ci.id = pc.category_id AND ci.title <> '')) AS category,
        SUM(ROUND(op.quantity, 3) * (
          ROUND(IF(op.was_in_promo = 1, op.promo_price, op.price), 2) + (
            SELECT COALESCE(SUM(ROUND(IF(op.was_in_promo = 1, opt.promo_amount, opt.amount), 2)), 0)
@@ -195,11 +204,10 @@ JOIN `order` o        ON o.id = op.order_id
 JOIN order_status os  ON os.id = o.status_id
 JOIN product p        ON p.ref = op.product_ref
 JOIN product_category pc ON pc.product_id = p.id AND pc.default_category = 1
-JOIN category_i18n ci ON ci.id = pc.category_id AND ci.locale = 'en_US'
 WHERE CASE WHEN os.protected_status = 1 THEN os.code
            ELSE COALESCE(NULLIF(os.equivalent_code, ''), os.code) END
       IN ('paid', 'processing', 'sent')
-GROUP BY pc.category_id, ci.title
+GROUP BY pc.category_id
 ORDER BY revenue_incl_tax DESC;
 ```
 
