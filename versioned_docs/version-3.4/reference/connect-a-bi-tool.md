@@ -49,8 +49,8 @@ Run this check from the machine the BI tool connects from. On the database serve
 
 ### Tables to read, and tables to leave alone
 
-:::note To be confirmed by the Thelia team
-This list is a proposal, built from the seven tables the queries below read. It is not an official list. `config` is read once, to check the rounding mode, and is deliberately left out: see [Reference queries](#reference-queries).
+:::note What stays stable
+These are the seven tables the queries below read. Within a version line (3.4.0, 3.4.1…), these tables and the columns the queries use do not change. A minor version (3.4 to 3.5) may change them: its upgrade notes say so, and this page is updated with it. `config` is read once, to check the rounding mode, and is deliberately left out: see [Reference queries](#reference-queries).
 :::
 
 | Safe to grant | Why |
@@ -67,7 +67,7 @@ If a report needs the name of a customer, grant the single columns it needs (`GR
 
 ## Reference queries
 
-All the queries count the **orders that earned revenue**: those whose status is `paid`, `processing` or `sent`, as the sales report does with its paid-orders switch. They compute the amount of an order the way the core does (`Order::getTotalAmount()`): the lines with their taxes, rounded to the cent as a sum, minus the discount (never more than the lines, and a missing discount counts as zero), plus the shipping costs.
+All the queries count the **orders that earned revenue**: those whose status is `paid`, `processing` or `sent`, as the [sales report](../back-office/sales-report.md) does with its paid-orders switch. They compute the amount of an order the way the core does (`Order::getTotalAmount()`): the lines with their taxes, rounded to the cent as a sum, minus the discount (never more than the lines, and a missing discount counts as zero), plus the shipping costs.
 
 The lines are rounded by the **rounding mode** of the shop, and the queries below are written for the default one, **sum of roundings** (the unit price and the unit tax are rounded to the cent, then multiplied by the quantity). Read the mode before you trust a figure, once, with the account of the shop or an administrator and not with `bi_reader`: the `config` table also holds secrets such as `form.secret`, so the read-only account is not granted it.
 
@@ -163,29 +163,38 @@ On the demo: customer 6 (25 812,00), 3 (23 392,80), 8 (18 201,60), 4 (16 584,00)
 ### Revenue by category
 
 ```sql
-SELECT ci.title AS category,
+SELECT COALESCE(
+         (SELECT ci.title FROM category_i18n ci
+          WHERE ci.id = pc.category_id AND ci.locale = 'en_US' AND ci.title <> ''),
+         (SELECT MIN(ci.title) FROM category_i18n ci
+          WHERE ci.id = pc.category_id AND ci.title <> '')) AS category,
        SUM(op.quantity * IF(op.was_in_promo = 1, op.promo_price, op.price)) AS revenue_excl_tax
 FROM order_product op
 JOIN `order` o        ON o.id = op.order_id
 JOIN order_status os  ON os.id = o.status_id
 JOIN product p        ON p.ref = op.product_ref
 JOIN product_category pc ON pc.product_id = p.id AND pc.default_category = 1
-JOIN category_i18n ci ON ci.id = pc.category_id AND ci.locale = 'en_US'
 WHERE CASE WHEN os.protected_status = 1 THEN os.code
            ELSE COALESCE(NULLIF(os.equivalent_code, ''), os.code) END
       IN ('paid', 'processing', 'sent')
-GROUP BY pc.category_id, ci.title
+GROUP BY pc.category_id
 ORDER BY revenue_excl_tax DESC;
 ```
 
 On the demo: Sofas 49 365, Chairs 22 146, Armchairs 21 882, Stools 1 587, excluding taxes.
+
+The title is read in `en_US`; replace it with the language of your back office. A category without a title in that language takes its title in another language, as the sales report does, so that its sales are never dropped.
 
 This is the version **excluding taxes**. It counts a product in its **default category only**, and it does not group subcategories under their parent. A product deleted since the order has no line in `product`, so its sales are missing from the result: count them with a `LEFT JOIN` if you need them (the demo has none). The service lines (a gift wrapping) are missing too: the sales report shows them apart, under Services.
 
 The sales report of the back office shows the sales by category **including taxes**. To get its figures, use the same query with the line total of the revenue queries (here for the default rounding mode; for the other mode, see the replacement above):
 
 ```sql
-SELECT ci.title AS category,
+SELECT COALESCE(
+         (SELECT ci.title FROM category_i18n ci
+          WHERE ci.id = pc.category_id AND ci.locale = 'en_US' AND ci.title <> ''),
+         (SELECT MIN(ci.title) FROM category_i18n ci
+          WHERE ci.id = pc.category_id AND ci.title <> '')) AS category,
        SUM(ROUND(op.quantity, 3) * (
          ROUND(IF(op.was_in_promo = 1, op.promo_price, op.price), 2) + (
            SELECT COALESCE(SUM(ROUND(IF(op.was_in_promo = 1, opt.promo_amount, opt.amount), 2)), 0)
@@ -195,11 +204,10 @@ JOIN `order` o        ON o.id = op.order_id
 JOIN order_status os  ON os.id = o.status_id
 JOIN product p        ON p.ref = op.product_ref
 JOIN product_category pc ON pc.product_id = p.id AND pc.default_category = 1
-JOIN category_i18n ci ON ci.id = pc.category_id AND ci.locale = 'en_US'
 WHERE CASE WHEN os.protected_status = 1 THEN os.code
            ELSE COALESCE(NULLIF(os.equivalent_code, ''), os.code) END
       IN ('paid', 'processing', 'sent')
-GROUP BY pc.category_id, ci.title
+GROUP BY pc.category_id
 ORDER BY revenue_incl_tax DESC;
 ```
 
@@ -261,7 +269,7 @@ The resources return orders, products and customers, not totals: the tool sums t
 
 ## What this page does not guarantee
 
-- **The table list is a proposal**, awaiting the validation of the Thelia team.
+- **The tables can change between minor versions.** Only a patch release of the same line keeps them as they are; read the upgrade notes before you upgrade a shop a BI tool reads.
 - **The monthly split varies between installs.** The totals, the best sellers, the best customers and the categories were reproduced on a fresh `bin/install --with-demo`; the revenue of the middle months was not identical on two installs.
 - **`OrderFilters`, `OrderRoundingRule`, `OrderRepository::getRevenue()` and `ProductRepository::findTopSellers()` ship with the back-office theme (`default-twig`), not with the core.** The core side of the rules is `Order::getTotalAmount()` and `OrderAmountSql`.
 - **Rounding of sums was checked on one line, not on a shop.** The variant above was run on the 1 250 g example (18,50) and not on orders placed in that mode; the demo shop runs the default mode.
